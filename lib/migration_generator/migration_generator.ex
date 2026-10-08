@@ -405,38 +405,46 @@ defmodule AshSqlite.MigrationGenerator do
     with_repo_not_in_test(repo, fn repo ->
       {repo, query, opts} = Ecto.Migration.SchemaMigration.versions(repo, [], nil)
 
-      repo.transaction(fn ->
-        Ecto.Migration.SchemaMigration.ensure_schema_migrations_table!(
-          repo,
-          repo.config(),
-          []
-        )
+      repo.checkout(fn ->
+        AshSqlite.Migration.__before_transaction__(repo)
 
-        versions = repo.all(query, opts)
+        try do
+          repo.transaction(fn ->
+            Ecto.Migration.SchemaMigration.ensure_schema_migrations_table!(
+              repo,
+              repo.config(),
+              []
+            )
 
-        dev_migrations
-        |> Enum.map(&extract_migration_info/1)
-        |> Enum.filter(& &1)
-        |> Enum.map(&load_migration!/1)
-        |> Enum.sort()
-        |> Enum.reverse()
-        |> Enum.filter(fn {version, _} ->
-          version in versions
-        end)
-        |> Enum.each(fn {version, mod} ->
-          Ecto.Migration.Runner.run(
-            repo,
-            [],
-            version,
-            mod,
-            :forward,
-            :down,
-            :down,
-            all: true
-          )
+            versions = repo.all(query, opts)
 
-          Ecto.Migration.SchemaMigration.down(repo, repo.config(), version, [])
-        end)
+            dev_migrations
+            |> Enum.map(&extract_migration_info/1)
+            |> Enum.filter(& &1)
+            |> Enum.map(&load_migration!/1)
+            |> Enum.sort()
+            |> Enum.reverse()
+            |> Enum.filter(fn {version, _} ->
+              version in versions
+            end)
+            |> Enum.each(fn {version, mod} ->
+              Ecto.Migration.Runner.run(
+                repo,
+                [],
+                version,
+                mod,
+                :forward,
+                :down,
+                :down,
+                all: true
+              )
+
+              Ecto.Migration.SchemaMigration.down(repo, repo.config(), version, [])
+            end)
+          end)
+        after
+          AshSqlite.Migration.__after_transaction__(repo)
+        end
       end)
     end)
 

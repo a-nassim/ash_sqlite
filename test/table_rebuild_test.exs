@@ -809,6 +809,98 @@ defmodule AshSqlite.TableRebuildTest do
     end
   end
 
+  defp dev_files(ctx), do: Path.wildcard("#{ctx.migration_path}/**/*_dev.exs")
+
+  describe "dev migrations" do
+    test "dev migrations that rebuild are rolled back and replaced by the real migration", %{
+      ctx: ctx
+    } do
+      defitem do
+        attributes do
+          uuid_primary_key(:id)
+          attribute(:name, :string, allow_nil?: false)
+        end
+      end
+
+      generate(Domain, ctx)
+      migrate(ctx)
+      sql("INSERT INTO items (id, name) VALUES ('a', 'x')")
+
+      defitem do
+        attributes do
+          uuid_primary_key(:id)
+          attribute(:name, :string)
+        end
+      end
+
+      generate(Domain, ctx, dev: true)
+      migrate(ctx)
+      assert [_] = dev_files(ctx)
+
+      # `ash.codegen name` rolls the dev migration back and writes the real one
+      generate(Domain, ctx, name: "make_name_optional")
+      assert dev_files(ctx) == []
+      assert [%{notnull: true}] = Enum.filter(columns("items"), &(&1.name == "name"))
+
+      migrate(ctx)
+      assert [%{notnull: false}] = Enum.filter(columns("items"), &(&1.name == "name"))
+      assert sql("SELECT id, name FROM items") == [["a", "x"]]
+    end
+
+    test "a rollback that fails leaves every dev migration applied", %{ctx: ctx} do
+      defres Parent, "parents" do
+        attributes do
+          uuid_primary_key(:id)
+        end
+      end
+
+      defres Child, "children" do
+        attributes do
+          uuid_primary_key(:id)
+        end
+
+        relationships do
+          belongs_to(:parent, Parent)
+        end
+      end
+
+      defdomain([Parent, Child])
+      generate(Domain, ctx)
+      migrate(ctx)
+
+      # the first dev migration drops the foreign key, the second adds a column
+      defres Child, "children" do
+        attributes do
+          uuid_primary_key(:id)
+          attribute(:parent_id, :uuid)
+        end
+      end
+
+      generate(Domain, ctx, dev: true)
+
+      defres Child, "children" do
+        attributes do
+          uuid_primary_key(:id)
+          attribute(:parent_id, :uuid)
+          attribute(:note, :string)
+        end
+      end
+
+      generate(Domain, ctx, dev: true)
+      migrate(ctx)
+      sql("INSERT INTO children (id, parent_id) VALUES ('c', 'nobody')")
+
+      # rolling back the first one restores the foreign key, which the row violates
+      assert_raise RuntimeError, ~r/foreign key check failed/, fn ->
+        generate(Domain, ctx, name: "keep_the_foreign_key")
+      end
+
+      assert [_, _] = dev_files(ctx)
+      assert "note" in Enum.map(columns("children"), & &1.name)
+      assert sql("PRAGMA foreign_keys") == [[1]]
+    end
+  end
+
   describe "dropping columns" do
     test "--drop-columns drops the column instead of keeping it", %{ctx: ctx} do
       defitem do
